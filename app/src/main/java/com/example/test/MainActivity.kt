@@ -40,11 +40,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import retrofit2.Call
-import retrofit2.Callback
-import retrofit2.Response
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
+import com.example.test.db.CalorieRepository
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -55,6 +54,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+
+// --- Nawigacja ---
 
 @Composable
 fun AplikacjaLicznikKalorii() {
@@ -121,9 +122,13 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector)
 }
 
 
+// --- Ekran: Dziś ---
+
 @Composable
 fun EkranDzis(navController: NavController) {
     val context = LocalContext.current
+    val repository = remember { CalorieRepository.getInstance(context) }
+    val scope = rememberCoroutineScope()
     var podsumowanie by remember { mutableStateOf<PodsumowanieDzienne?>(null) }
     var cele by remember { mutableStateOf<CeleDzienne?>(null) }
     var isLoading by remember { mutableStateOf(true) }
@@ -131,32 +136,16 @@ fun EkranDzis(navController: NavController) {
 
     fun odswiezDane() {
         isLoading = true
-
-        // Pobierz cele dzienne
-        RetrofitClient.instance.pobierzCeleDzienne(1).enqueue(object : Callback<CeleDzienne> {
-            override fun onResponse(call: Call<CeleDzienne>, response: Response<CeleDzienne>) {
-                if (response.isSuccessful) {
-                    cele = response.body()
-                }
-            }
-            override fun onFailure(call: Call<CeleDzienne>, t: Throwable) {
-                Toast.makeText(context, "Błąd ładowania celów", Toast.LENGTH_SHORT).show()
-            }
-        })
-
-        // Pobierz podsumowanie dnia
-        RetrofitClient.instance.pobierzPodsumowanieDzis(1).enqueue(object : Callback<PodsumowanieDzienne> {
-            override fun onResponse(call: Call<PodsumowanieDzienne>, response: Response<PodsumowanieDzienne>) {
-                if (response.isSuccessful) {
-                    podsumowanie = response.body()
-                }
+        scope.launch {
+            try {
+                cele = repository.pobierzCeleDzienne(1)
+                podsumowanie = repository.pobierzPodsumowanieDzis(1)
+            } catch (e: Exception) {
+                Toast.makeText(context, "Błąd ładowania danych", Toast.LENGTH_SHORT).show()
+            } finally {
                 isLoading = false
             }
-            override fun onFailure(call: Call<PodsumowanieDzienne>, t: Throwable) {
-                // Nawet przy błędzie pokazujemy UI z zerowymi wartościami
-                isLoading = false
-            }
-        })
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -179,7 +168,6 @@ fun EkranDzis(navController: NavController) {
                 .padding(padding)
                 .padding(24.dp)
         ) {
-            // Nagłówek z datą i przyciskiem edycji celów
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -219,11 +207,9 @@ fun EkranDzis(navController: NavController) {
                     CircularProgressIndicator()
                 }
             } else {
-                // Pobieanie wartości - jeśli brak danych, użyj zer
                 val makro = podsumowanie?.podsumowanie ?: PodsumowanieMakro(0f, 0f, 0f, 0f)
                 val celeDzienne = cele ?: CeleDzienne(2000f, 150f, 250f, 70f)
 
-                // Paski postępu makroskładników -
                 PasekMakro(
                     nazwa = "Kalorie",
                     wartosc = makro.kcal,
@@ -268,7 +254,6 @@ fun EkranDzis(navController: NavController) {
 
                 Spacer(modifier = Modifier.height(32.dp))
 
-                // Informacja o dodawaniu posiłków
                 if (makro.kcal == 0f) {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -327,18 +312,16 @@ fun EkranDzis(navController: NavController) {
             aktualneCele = cele ?: CeleDzienne(2000f, 150f, 250f, 70f),
             onDismiss = { showEditDialog = false },
             onConfirm = { noweCele ->
-                RetrofitClient.instance.aktualizujCeleDzienne(1, noweCele).enqueue(object : Callback<BackendIdResponse> {
-                    override fun onResponse(call: Call<BackendIdResponse>, response: Response<BackendIdResponse>) {
-                        if (response.isSuccessful) {
-                            Toast.makeText(context, "✅ Cele zaktualizowane!", Toast.LENGTH_SHORT).show()
-                            showEditDialog = false
-                            odswiezDane()
-                        }
-                    }
-                    override fun onFailure(call: Call<BackendIdResponse>, t: Throwable) {
+                scope.launch {
+                    try {
+                        repository.aktualizujCeleDzienne(1, noweCele)
+                        Toast.makeText(context, "✅ Cele zaktualizowane!", Toast.LENGTH_SHORT).show()
+                        showEditDialog = false
+                        odswiezDane()
+                    } catch (e: Exception) {
                         Toast.makeText(context, "Błąd aktualizacji", Toast.LENGTH_SHORT).show()
                     }
-                })
+                }
             }
         )
     }
@@ -398,7 +381,6 @@ fun PasekMakro(
                     .background(kolor)
             )
 
-            // Procent wewnątrz paska
             Text(
                 text = "${(postep * 100).toInt()}%",
                 style = MaterialTheme.typography.bodySmall,
@@ -519,16 +501,29 @@ fun formatujDate(dataISO: String): String {
         dataISO
     }
 }
+
+// --- Ekran: Przepisy ---
+
 @Composable
 fun EkranPrzepisy(navController: NavController) {
     val context = LocalContext.current
+    val repository = remember { CalorieRepository.getInstance(context) }
+    val scope = rememberCoroutineScope()
     var listaPrzepisow by remember { mutableStateOf(listOf<PrzepisResponse>()) }
     var showDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        pobierzListePrzepisow(context) { lista ->
-            listaPrzepisow = lista
+    fun odswiezListe() {
+        scope.launch {
+            try {
+                listaPrzepisow = repository.pobierzPrzepisy()
+            } catch (e: Exception) {
+                Toast.makeText(context, "Błąd pobierania przepisów", Toast.LENGTH_SHORT).show()
+            }
         }
+    }
+
+    LaunchedEffect(Unit) {
+        odswiezListe()
     }
 
     Scaffold(
@@ -577,8 +572,8 @@ fun EkranPrzepisy(navController: NavController) {
             navController = navController,
             onDismiss = { showDialog = false },
             onConfirm = { nazwa, opis, skladniki ->
-                stworzPrzepisZSkladnikami(context, nazwa, opis, skladniki) {
-                    pobierzListePrzepisow(context) { lista -> listaPrzepisow = lista }
+                stworzPrzepisZSkladnikami(scope, repository, context, nazwa, opis, skladniki) {
+                    odswiezListe()
                     showDialog = false
                 }
             }
@@ -595,22 +590,18 @@ fun DialogTworzeniaPrzepisuZSkladnikami(
     onConfirm: (String, String, List<SkladnikWPrzepisieRequest>) -> Unit
 ) {
     val context = LocalContext.current
+    val repository = remember { CalorieRepository.getInstance(context) }
     var nazwa by remember { mutableStateOf("") }
     var opis by remember { mutableStateOf("") }
     var dostepneSkladniki by remember { mutableStateOf(listOf<Skladnik>()) }
     var wybraneSkladniki by remember { mutableStateOf(listOf<WyborSkladnika>()) }
 
     LaunchedEffect(Unit) {
-        RetrofitClient.instance.pobierzSkladniki().enqueue(object : Callback<List<Skladnik>> {
-            override fun onResponse(call: Call<List<Skladnik>>, response: Response<List<Skladnik>>) {
-                if (response.isSuccessful) {
-                    dostepneSkladniki = response.body() ?: emptyList()
-                }
-            }
-            override fun onFailure(call: Call<List<Skladnik>>, t: Throwable) {
-                Toast.makeText(context, "Błąd ładowania składników", Toast.LENGTH_SHORT).show()
-            }
-        })
+        try {
+            dostepneSkladniki = repository.pobierzSkladniki()
+        } catch (e: Exception) {
+            Toast.makeText(context, "Błąd ładowania składników", Toast.LENGTH_SHORT).show()
+        }
     }
 
     AlertDialog(
@@ -817,86 +808,70 @@ data class WyborSkladnika(
     val ilosc: String
 )
 
+// --- Repozytorium: przepisy ---
+
 fun stworzPrzepisZSkladnikami(
+    scope: kotlinx.coroutines.CoroutineScope,
+    repository: CalorieRepository,
     context: android.content.Context,
     nazwa: String,
     opis: String,
     skladniki: List<SkladnikWPrzepisieRequest>,
     onSuccess: () -> Unit
 ) {
-    val request = NowyPrzepisZSkladnikamiRequest(nazwa, opis, skladniki)
-
-    RetrofitClient.instance.stworzPrzepisZSkladnikami(request).enqueue(object : Callback<BackendIdResponse> {
-        override fun onResponse(call: Call<BackendIdResponse>, response: Response<BackendIdResponse>) {
-            if (response.isSuccessful) {
-                Toast.makeText(context, "✅ Przepis utworzony!", Toast.LENGTH_SHORT).show()
-                onSuccess()
-            } else {
-                Toast.makeText(context, "Błąd: ${response.code()}", Toast.LENGTH_SHORT).show()
-            }
+    scope.launch {
+        try {
+            repository.stworzPrzepisZSkladnikami(nazwa, opis, skladniki)
+            Toast.makeText(context, "✅ Przepis utworzony!", Toast.LENGTH_SHORT).show()
+            onSuccess()
+        } catch (e: Exception) {
+            Toast.makeText(context, "Błąd: ${e.message}", Toast.LENGTH_SHORT).show()
         }
-        override fun onFailure(call: Call<BackendIdResponse>, t: Throwable) {
-            Toast.makeText(context, "Błąd łączenia: ${t.message}", Toast.LENGTH_SHORT).show()
-        }
-    })
+    }
 }
 
-fun pobierzListePrzepisow(context: android.content.Context, onSuccess: (List<PrzepisResponse>) -> Unit) {
-    RetrofitClient.instance.pobierzPrzepisy().enqueue(object : Callback<List<PrzepisResponse>> {
-        override fun onResponse(call: Call<List<PrzepisResponse>>, response: Response<List<PrzepisResponse>>) {
-            if (response.isSuccessful) {
-                onSuccess(response.body() ?: emptyList())
-            }
-        }
-        override fun onFailure(call: Call<List<PrzepisResponse>>, t: Throwable) {
+fun pobierzListePrzepisow(
+    scope: kotlinx.coroutines.CoroutineScope,
+    repository: CalorieRepository,
+    context: android.content.Context,
+    onSuccess: (List<PrzepisResponse>) -> Unit
+) {
+    scope.launch {
+        try {
+            onSuccess(repository.pobierzPrzepisy())
+        } catch (e: Exception) {
             Toast.makeText(context, "Błąd pobierania przepisów", Toast.LENGTH_SHORT).show()
         }
-    })
+    }
 }
+
+// --- Ekran: Dodaj ---
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EkranDodaj(navController: NavController) {
     val context = LocalContext.current
+    val repository = remember { CalorieRepository.getInstance(context) }
+    val scope = rememberCoroutineScope()
     var typPosilku by remember { mutableStateOf<TypPosilku?>(null) }
 
-    // Dane do wyboru
     var listaSkladnikow by remember { mutableStateOf(listOf<Skladnik>()) }
     var listaPrzepisow by remember { mutableStateOf(listOf<PrzepisResponse>()) }
 
-    // Wybrane wartości
     var wybranySkładnik by remember { mutableStateOf<Skladnik?>(null) }
     var wybranyPrzepis by remember { mutableStateOf<PrzepisResponse?>(null) }
     var ilosc by remember { mutableStateOf("") }
 
-    // Dropdowny
     var expandedSkladnik by remember { mutableStateOf(false) }
     var expandedPrzepis by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        // Pobierz składniki
-        RetrofitClient.instance.pobierzSkladniki().enqueue(object : Callback<List<Skladnik>> {
-            override fun onResponse(call: Call<List<Skladnik>>, response: Response<List<Skladnik>>) {
-                if (response.isSuccessful) {
-                    listaSkladnikow = response.body() ?: emptyList()
-                }
-            }
-            override fun onFailure(call: Call<List<Skladnik>>, t: Throwable) {
-                Toast.makeText(context, "Błąd ładowania składników", Toast.LENGTH_SHORT).show()
-            }
-        })
-
-        // Pobierz przepisy
-        RetrofitClient.instance.pobierzPrzepisy().enqueue(object : Callback<List<PrzepisResponse>> {
-            override fun onResponse(call: Call<List<PrzepisResponse>>, response: Response<List<PrzepisResponse>>) {
-                if (response.isSuccessful) {
-                    listaPrzepisow = response.body() ?: emptyList()
-                }
-            }
-            override fun onFailure(call: Call<List<PrzepisResponse>>, t: Throwable) {
-                Toast.makeText(context, "Błąd ładowania przepisów", Toast.LENGTH_SHORT).show()
-            }
-        })
+        try {
+            listaSkladnikow = repository.pobierzSkladniki()
+            listaPrzepisow = repository.pobierzPrzepisy()
+        } catch (e: Exception) {
+            Toast.makeText(context, "Błąd ładowania danych", Toast.LENGTH_SHORT).show()
+        }
     }
 
     Column(
@@ -912,7 +887,6 @@ fun EkranDodaj(navController: NavController) {
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // Wybór typu posiłku
         Text(
             text = "Co chcesz dodać?",
             style = MaterialTheme.typography.titleMedium,
@@ -925,7 +899,6 @@ fun EkranDodaj(navController: NavController) {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Przycisk Składnik
             Card(
                 modifier = Modifier
                     .weight(1f)
@@ -960,7 +933,6 @@ fun EkranDodaj(navController: NavController) {
                 }
             }
 
-            // Przycisk Przepis
             Card(
                 modifier = Modifier
                     .weight(1f)
@@ -998,7 +970,6 @@ fun EkranDodaj(navController: NavController) {
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // Formularz wyboru
         when (typPosilku) {
             TypPosilku.SKLADNIK -> {
                 Text(
@@ -1030,7 +1001,7 @@ fun EkranDodaj(navController: NavController) {
                     ) {
                         listaSkladnikow.forEach { skladnik ->
                             DropdownMenuItem(
-                                text = { Text("${skladnik.nazwa} (${skladnik.kalorie_na_100.toInt()} kcal/100${skladnik.jednostka})") },
+                                text = { Text("${skladnik.nazwa} (${skladnik.typJednostki().opisKalorii(skladnik.kalorie_na_100)})") },
                                 onClick = {
                                     wybranySkładnik = skladnik
                                     expandedSkladnik = false
@@ -1053,10 +1024,9 @@ fun EkranDodaj(navController: NavController) {
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Podgląd wartości odżywczych
                     val iloscFloat = ilosc.toFloatOrNull() ?: 0f
                     if (iloscFloat > 0 && wybranySkładnik != null) {
-                        val mnoznik = iloscFloat / 100f
+                        val mnoznik = wybranySkładnik!!.mnoznikMakro(iloscFloat)
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9))
@@ -1067,7 +1037,7 @@ fun EkranDodaj(navController: NavController) {
                                 Text("🔥 ${(wybranySkładnik!!.kalorie_na_100 * mnoznik).toInt()} kcal")
                                 Text("💪 ${String.format("%.1f", wybranySkładnik!!.bialko!! * mnoznik)}g białka")
                                 Text("🍞 ${String.format("%.1f", wybranySkładnik!!.weglowodany!! * mnoznik)}g węglowodanów")
-                                Text("🧈 ${String.format("%.1f", wybranySkładnik!!.tluszcze !!* mnoznik)}g tłuszczy")
+                                Text("🧈 ${String.format("%.1f", wybranySkładnik!!.tluszcze!! * mnoznik)}g tłuszczy")
                             }
                         }
                     }
@@ -1167,7 +1137,6 @@ fun EkranDodaj(navController: NavController) {
 
         Spacer(modifier = Modifier.weight(1f))
 
-        // Przycisk dodawania
         Button(
             onClick = {
                 val iloscFloat = ilosc.toFloatOrNull()
@@ -1198,21 +1167,17 @@ fun EkranDodaj(navController: NavController) {
                     }
                 }
 
-                RetrofitClient.instance.dodajWpisDoDziennika(wpis).enqueue(object : Callback<BackendIdResponse> {
-                    override fun onResponse(call: Call<BackendIdResponse>, response: Response<BackendIdResponse>) {
-                        if (response.isSuccessful) {
-                            Toast.makeText(context, "✅ Dodano do dziennika!", Toast.LENGTH_SHORT).show()
-                            navController.navigate(Screen.Today.route) {
-                                popUpTo(Screen.Today.route) { inclusive = true }
-                            }
-                        } else {
-                            Toast.makeText(context, "Błąd: ${response.code()}", Toast.LENGTH_SHORT).show()
+                scope.launch {
+                    try {
+                        repository.dodajWpisDoDziennika(wpis)
+                        Toast.makeText(context, "✅ Dodano do dziennika!", Toast.LENGTH_SHORT).show()
+                        navController.navigate(Screen.Today.route) {
+                            popUpTo(Screen.Today.route) { inclusive = true }
                         }
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "Błąd: ${e.message}", Toast.LENGTH_SHORT).show()
                     }
-                    override fun onFailure(call: Call<BackendIdResponse>, t: Throwable) {
-                        Toast.makeText(context, "Błąd połączenia", Toast.LENGTH_SHORT).show()
-                    }
-                })
+                }
             },
             modifier = Modifier
                 .fillMaxWidth()
@@ -1231,9 +1196,13 @@ enum class TypPosilku {
     PRZEPIS
 }
 
+// --- Ekran: Dziennik ---
+
 @Composable
 fun EkranDziennik() {
     val context = LocalContext.current
+    val repository = remember { CalorieRepository.getInstance(context) }
+    val scope = rememberCoroutineScope()
     var listaWpisow by remember { mutableStateOf(listOf<WpisDziennika>()) }
     var isLoading by remember { mutableStateOf(true) }
     var wpisDoEdycji by remember { mutableStateOf<WpisDziennika?>(null) }
@@ -1241,18 +1210,15 @@ fun EkranDziennik() {
 
     fun odswiezDane() {
         isLoading = true
-        RetrofitClient.instance.pobierzDziennik(1, 30).enqueue(object : Callback<List<WpisDziennika>> {
-            override fun onResponse(call: Call<List<WpisDziennika>>, response: Response<List<WpisDziennika>>) {
-                if (response.isSuccessful) {
-                    listaWpisow = response.body() ?: emptyList()
-                }
-                isLoading = false
-            }
-            override fun onFailure(call: Call<List<WpisDziennika>>, t: Throwable) {
+        scope.launch {
+            try {
+                listaWpisow = repository.pobierzDziennik(1, 30)
+            } catch (e: Exception) {
                 Toast.makeText(context, "Błąd ładowania dziennika", Toast.LENGTH_SHORT).show()
+            } finally {
                 isLoading = false
             }
-        })
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -1307,18 +1273,15 @@ fun EkranDziennik() {
                 }
             }
         } else {
-            // Grupuj wpisy po datach
             val wpisyPoDatach = listaWpisow.groupBy { it.data }
 
             LazyColumn {
                 wpisyPoDatach.forEach { (data, wpisy) ->
-                    // Nagłówek daty
                     item {
                         SekjaDataDziennika(data, wpisy)
                         Spacer(modifier = Modifier.height(8.dp))
                     }
 
-                    // Wpisy dla tej daty
                     items(wpisy) { wpis ->
                         KartaWpisuDziennika(
                             wpis = wpis,
@@ -1336,7 +1299,6 @@ fun EkranDziennik() {
         }
     }
 
-    // Dialog edycji
     wpisDoEdycji?.let { wpis ->
         DialogEdycjiWpisu(
             wpis = wpis,
@@ -1349,24 +1311,20 @@ fun EkranDziennik() {
                     przepis_id = wpis.przepis_id
                 )
 
-                RetrofitClient.instance.aktualizujWpisDziennika(wpis.wpisid, aktualizacja)
-                    .enqueue(object : Callback<BackendIdResponse> {
-                        override fun onResponse(call: Call<BackendIdResponse>, response: Response<BackendIdResponse>) {
-                            if (response.isSuccessful) {
-                                Toast.makeText(context, "✅ Zaktualizowano!", Toast.LENGTH_SHORT).show()
-                                wpisDoEdycji = null
-                                odswiezDane()
-                            }
-                        }
-                        override fun onFailure(call: Call<BackendIdResponse>, t: Throwable) {
-                            Toast.makeText(context, "Błąd aktualizacji", Toast.LENGTH_SHORT).show()
-                        }
-                    })
+                scope.launch {
+                    try {
+                        repository.aktualizujWpisDziennika(wpis.wpisid, aktualizacja)
+                        Toast.makeText(context, "✅ Zaktualizowano!", Toast.LENGTH_SHORT).show()
+                        wpisDoEdycji = null
+                        odswiezDane()
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "Błąd aktualizacji", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         )
     }
 
-    // Dialog usuwania
     wpisDoUsuniecia?.let { wpis ->
         AlertDialog(
             onDismissRequest = { wpisDoUsuniecia = null },
@@ -1375,19 +1333,16 @@ fun EkranDziennik() {
             confirmButton = {
                 Button(
                     onClick = {
-                        RetrofitClient.instance.usunWpisDziennika(wpis.wpisid)
-                            .enqueue(object : Callback<BackendIdResponse> {
-                                override fun onResponse(call: Call<BackendIdResponse>, response: Response<BackendIdResponse>) {
-                                    if (response.isSuccessful) {
-                                        Toast.makeText(context, "Usunięto", Toast.LENGTH_SHORT).show()
-                                        wpisDoUsuniecia = null
-                                        odswiezDane()
-                                    }
-                                }
-                                override fun onFailure(call: Call<BackendIdResponse>, t: Throwable) {
-                                    Toast.makeText(context, "Błąd usuwania", Toast.LENGTH_SHORT).show()
-                                }
-                            })
+                        scope.launch {
+                            try {
+                                repository.usunWpisDziennika(wpis.wpisid)
+                                Toast.makeText(context, "Usunięto", Toast.LENGTH_SHORT).show()
+                                wpisDoUsuniecia = null
+                                odswiezDane()
+                            } catch (e: Exception) {
+                                Toast.makeText(context, "Błąd usuwania", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color.Red)
                 ) {
@@ -1405,7 +1360,6 @@ fun EkranDziennik() {
 
 @Composable
 fun SekjaDataDziennika(data: String, wpisy: List<WpisDziennika>) {
-    // Oblicz sumę makro dla tego dnia
     var sumaKcal = 0f
     var sumaBialko = 0f
     var sumaWeglowodany = 0f
@@ -1611,7 +1565,6 @@ fun DialogEdycjiWpisu(
 
 fun formatujDateDziennika(dataISO: String): String {
     return try {
-        // Obsługa różnych formatów daty
         val data = if (dataISO.contains("T")) {
             java.time.LocalDate.parse(dataISO.split("T")[0])
         } else {
@@ -1637,14 +1590,12 @@ fun formatujDateDziennika(dataISO: String): String {
 
 fun formatujCzas(czasISO: String): String {
     return try {
-        // Usuń mikrosekundy jeśli są
         val cleanTime = czasISO.split(".")[0]
         val czas = java.time.LocalTime.parse(cleanTime)
         val formatter = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
         czas.format(formatter)
     } catch (e: Exception) {
         Log.e("FormatujCzas", "Błąd parsowania czasu: $czasISO", e)
-        // Fallback - spróbuj wyciągnąć HH:mm bezpośrednio
         if (czasISO.length >= 5) {
             czasISO.substring(0, 5)
         } else {
@@ -1653,23 +1604,29 @@ fun formatujCzas(czasISO: String): String {
     }
 }
 
+// --- Ekran: Baza składników ---
+
 @Composable
 fun EkranBazySkladnikow(navController: NavController) {
     val context = LocalContext.current
+    val repository = remember { CalorieRepository.getInstance(context) }
+    val scope = rememberCoroutineScope()
     var listaSkladnikow by remember { mutableStateOf(listOf<Skladnik>()) }
     var showDialog by remember { mutableStateOf(false) }
+    var skladnikDoEdycji by remember { mutableStateOf<Skladnik?>(null) }
+
+    fun odswiezListe() {
+        scope.launch {
+            try {
+                listaSkladnikow = repository.pobierzSkladniki()
+            } catch (e: Exception) {
+                Toast.makeText(context, "Błąd ładowania składników", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
-        RetrofitClient.instance.pobierzSkladniki().enqueue(object : Callback<List<Skladnik>> {
-            override fun onResponse(call: Call<List<Skladnik>>, response: Response<List<Skladnik>>) {
-                if (response.isSuccessful) {
-                    listaSkladnikow = response.body() ?: emptyList()
-                }
-            }
-            override fun onFailure(call: Call<List<Skladnik>>, t: Throwable) {
-                Toast.makeText(context, "Brak połączenia", Toast.LENGTH_SHORT).show()
-            }
-        })
+        odswiezListe()
     }
 
     Scaffold(
@@ -1693,13 +1650,21 @@ fun EkranBazySkladnikow(navController: NavController) {
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                         colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9))
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(skladnik.nazwa, style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "${skladnik.kalorie_na_100} kcal / 100${skladnik.jednostka} | B: ${skladnik.bialko}g | W: ${skladnik.weglowodany}g | T: ${skladnik.tluszcze}g",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.Gray
-                            )
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(skladnik.nazwa, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    skladnik.opisMakroWBazie(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.Gray
+                                )
+                            }
+                            IconButton(onClick = { skladnikDoEdycji = skladnik }) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edytuj składnik")
+                            }
                         }
                     }
                 }
@@ -1707,18 +1672,24 @@ fun EkranBazySkladnikow(navController: NavController) {
         }
     }
 
-    if (showDialog) {
-        DialogDodawaniaSkladnika(
-            onDismiss = { showDialog = false },
+    if (showDialog || skladnikDoEdycji != null) {
+        DialogFormularzaSkladnika(
+            skladnikDoEdycji = skladnikDoEdycji,
+            onDismiss = {
+                showDialog = false
+                skladnikDoEdycji = null
+            },
             onConfirm = { skladnik ->
-                dodajSkladnik(context, skladnik) {
-                    RetrofitClient.instance.pobierzSkladniki().enqueue(object : Callback<List<Skladnik>> {
-                        override fun onResponse(c: Call<List<Skladnik>>, r: Response<List<Skladnik>>) {
-                            if (r.isSuccessful) listaSkladnikow = r.body() ?: emptyList()
-                        }
-                        override fun onFailure(c: Call<List<Skladnik>>, t: Throwable) {}
-                    })
-                    showDialog = false
+                if (skladnikDoEdycji != null) {
+                    aktualizujSkladnik(scope, repository, context, skladnik) {
+                        odswiezListe()
+                        skladnikDoEdycji = null
+                    }
+                } else {
+                    dodajSkladnik(scope, repository, context, skladnik) {
+                        odswiezListe()
+                        showDialog = false
+                    }
                 }
             }
         )
@@ -1727,17 +1698,23 @@ fun EkranBazySkladnikow(navController: NavController) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DialogDodawaniaSkladnika(
+fun DialogFormularzaSkladnika(
+    skladnikDoEdycji: Skladnik? = null,
     onDismiss: () -> Unit,
     onConfirm: (Skladnik) -> Unit
 ) {
     val context = LocalContext.current
-    var nazwa by remember { mutableStateOf("") }
-    var jednostka by remember { mutableStateOf("g") }
-    var kalorie by remember { mutableStateOf("") }
-    var bialko by remember { mutableStateOf("") }
-    var weglowodany by remember { mutableStateOf("") }
-    var tluszcze by remember { mutableStateOf("") }
+    val edycja = skladnikDoEdycji != null
+    var nazwa by remember(skladnikDoEdycji) { mutableStateOf(skladnikDoEdycji?.nazwa ?: "") }
+    var wybranyTyp by remember(skladnikDoEdycji) {
+        mutableStateOf(TypJednostki.zKodu(skladnikDoEdycji?.jednostka ?: "g"))
+    }
+    var kalorie by remember(skladnikDoEdycji) { mutableStateOf(skladnikDoEdycji?.kalorie_na_100?.toString() ?: "") }
+    var bialko by remember(skladnikDoEdycji) { mutableStateOf(skladnikDoEdycji?.bialko?.toString() ?: "") }
+    var weglowodany by remember(skladnikDoEdycji) { mutableStateOf(skladnikDoEdycji?.weglowodany?.toString() ?: "") }
+    var tluszcze by remember(skladnikDoEdycji) { mutableStateOf(skladnikDoEdycji?.tluszcze?.toString() ?: "") }
+    var expandedJednostka by remember { mutableStateOf(false) }
+    val opisWartosci = wybranyTyp.opisWartosciOdzywczych()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1748,25 +1725,57 @@ fun DialogDodawaniaSkladnika(
             color = MaterialTheme.colorScheme.surface
         ) {
             Column(modifier = Modifier.padding(24.dp)) {
-                Text("Nowy Składnik", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    if (edycja) "Edytuj Składnik" else "Nowy Składnik",
+                    style = MaterialTheme.typography.headlineSmall
+                )
                 Spacer(modifier = Modifier.height(16.dp))
 
                 OutlinedTextField(value = nazwa, onValueChange = { nazwa = it }, label = { Text("Nazwa") }, modifier = Modifier.fillMaxWidth())
                 Spacer(modifier = Modifier.height(8.dp))
 
-                OutlinedTextField(value = jednostka, onValueChange = { jednostka = it }, label = { Text("Jednostka (g/ml)") }, modifier = Modifier.fillMaxWidth())
+                ExposedDropdownMenuBox(
+                    expanded = expandedJednostka,
+                    onExpandedChange = { expandedJednostka = it },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = wybranyTyp.etykieta,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Jednostka") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedJednostka) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .menuAnchor()
+                    )
+                    ExposedDropdownMenu(
+                        expanded = expandedJednostka,
+                        onDismissRequest = { expandedJednostka = false }
+                    ) {
+                        TypJednostki.DO_WYBORU.forEach { typ ->
+                            DropdownMenuItem(
+                                text = { Text(typ.etykieta) },
+                                onClick = {
+                                    wybranyTyp = typ
+                                    expandedJednostka = false
+                                }
+                            )
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(8.dp))
 
-                OutlinedTextField(value = kalorie, onValueChange = { kalorie = it }, label = { Text("Kalorie na 100${jednostka}") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = kalorie, onValueChange = { kalorie = it }, label = { Text("Kalorie $opisWartosci") }, modifier = Modifier.fillMaxWidth())
                 Spacer(modifier = Modifier.height(8.dp))
 
-                OutlinedTextField(value = bialko, onValueChange = { bialko = it }, label = { Text("Białko (g)") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = bialko, onValueChange = { bialko = it }, label = { Text("Białko (g) $opisWartosci") }, modifier = Modifier.fillMaxWidth())
                 Spacer(modifier = Modifier.height(8.dp))
 
-                OutlinedTextField(value = weglowodany, onValueChange = { weglowodany = it }, label = { Text("Węglowodany (g)") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = weglowodany, onValueChange = { weglowodany = it }, label = { Text("Węglowodany (g) $opisWartosci") }, modifier = Modifier.fillMaxWidth())
                 Spacer(modifier = Modifier.height(8.dp))
 
-                OutlinedTextField(value = tluszcze, onValueChange = { tluszcze = it }, label = { Text("Tłuszcze (g)") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = tluszcze, onValueChange = { tluszcze = it }, label = { Text("Tłuszcze (g) $opisWartosci") }, modifier = Modifier.fillMaxWidth())
                 Spacer(modifier = Modifier.height(16.dp))
 
                 Row(
@@ -1794,10 +1803,20 @@ fun DialogDodawaniaSkladnika(
                                 return@Button
                             }
 
-                            onConfirm(Skladnik(null, nazwa, jednostka, kal, b, w, t))
+                            onConfirm(
+                                Skladnik(
+                                    skladnikid = skladnikDoEdycji?.skladnikid,
+                                    nazwa = nazwa,
+                                    jednostka = wybranyTyp.kod,
+                                    kalorie_na_100 = kal,
+                                    bialko = b,
+                                    weglowodany = w,
+                                    tluszcze = t
+                                )
+                            )
                         }
                     ) {
-                        Text("Dodaj")
+                        Text(if (edycja) "Zapisz" else "Dodaj")
                     }
                 }
             }
@@ -1805,30 +1824,29 @@ fun DialogDodawaniaSkladnika(
     }
 }
 
+// --- Ekran: Szczegóły przepisu ---
+
 @Composable
 fun EkranSzczegolyPrzepisu(navController: NavController, przepisId: Int) {
     val context = LocalContext.current
+    val repository = remember { CalorieRepository.getInstance(context) }
+    val scope = rememberCoroutineScope()
     var szczegoly by remember { mutableStateOf<PrzepisSzczegoly?>(null) }
     var showEditDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
-    @Composable
-    fun EkranSzczegolyPrzepisu(navController: NavController, przepisId: Int) {
-        // ... reszta kodu ...
 
-        LaunchedEffect(przepisId) {
-            Log.d("DEBUG_APP", "Wysyłam zapytanie o przepis ID: $przepisId") // <--- SPRAWDŹ LOGCAT
-            // ... wywołanie Retrofit ...
-        }
-    }
-    LaunchedEffect(przepisId) {
-        RetrofitClient.instance.pobierzPrzepisSzczegoly(przepisId).enqueue(object : Callback<PrzepisSzczegoly> {
-            override fun onResponse(call: Call<PrzepisSzczegoly>, response: Response<PrzepisSzczegoly>) {
-                if (response.isSuccessful) szczegoly = response.body()
-            }
-            override fun onFailure(call: Call<PrzepisSzczegoly>, t: Throwable) {
+    fun odswiezSzczegoly() {
+        scope.launch {
+            try {
+                szczegoly = repository.pobierzPrzepisSzczegoly(przepisId)
+            } catch (e: Exception) {
                 Toast.makeText(context, "Błąd ładowania", Toast.LENGTH_SHORT).show()
             }
-        })
+        }
+    }
+
+    LaunchedEffect(przepisId) {
+        odswiezSzczegoly()
     }
 
     Scaffold(
@@ -1898,14 +1916,7 @@ fun EkranSzczegolyPrzepisu(navController: NavController, przepisId: Int) {
             { showEditDialog = false },
             {
                 showEditDialog = false
-                RetrofitClient.instance.pobierzPrzepisSzczegoly(przepisId).enqueue(object : Callback<PrzepisSzczegoly> {
-                    override fun onResponse(call: Call<PrzepisSzczegoly>, response: Response<PrzepisSzczegoly>) {
-                        if (response.isSuccessful) szczegoly = response.body()
-                    }
-                    override fun onFailure(call: Call<PrzepisSzczegoly>, t: Throwable) {
-                        Toast.makeText(context, "Błąd ładowania", Toast.LENGTH_SHORT).show()
-                    }
-                })
+                odswiezSzczegoly()
             }
         )
     }
@@ -1917,7 +1928,7 @@ fun EkranSzczegolyPrzepisu(navController: NavController, przepisId: Int) {
             text = { Text("Czy na pewno chcesz usunąć?") },
             confirmButton = {
                 Button(onClick = {
-                    usunPrzepis(context, przepisId) {
+                    usunPrzepis(scope, repository, context, przepisId) {
                         Toast.makeText(context, "Usunięto", Toast.LENGTH_SHORT).show()
                         navController.popBackStack()
                     }
@@ -1940,18 +1951,18 @@ fun DialogEdycjiPrzepisu(
     onSuccess: () -> Unit
 ) {
     val context = LocalContext.current
+    val repository = remember { CalorieRepository.getInstance(context) }
+    val scope = rememberCoroutineScope()
     var nazwa by remember { mutableStateOf(aktualnaNazwa) }
     var opis by remember { mutableStateOf(aktualnyOpis) }
     var dostepneSkladniki by remember { mutableStateOf(listOf<Skladnik>()) }
     var wybraneSkladniki by remember { mutableStateOf(aktualneSkladniki) }
 
     LaunchedEffect(Unit) {
-        RetrofitClient.instance.pobierzSkladniki().enqueue(object : Callback<List<Skladnik>> {
-            override fun onResponse(c: Call<List<Skladnik>>, r: Response<List<Skladnik>>) {
-                if (r.isSuccessful) dostepneSkladniki = r.body() ?: emptyList()
-            }
-            override fun onFailure(c: Call<List<Skladnik>>, t: Throwable) {}
-        })
+        try {
+            dostepneSkladniki = repository.pobierzSkladniki()
+        } catch (e: Exception) {
+        }
     }
 
     AlertDialog(onDismissRequest = onDismiss, modifier = Modifier.fillMaxWidth().heightIn(max = 600.dp)) {
@@ -2000,7 +2011,7 @@ fun DialogEdycjiPrzepisu(
                             Toast.makeText(context, "Dodaj składnik", Toast.LENGTH_SHORT).show()
                             return@Button
                         }
-                        aktualizujPrzepis(context, przepisId, nazwa, opis, sk, onSuccess)
+                        aktualizujPrzepis(scope, repository, context, przepisId, nazwa, opis, sk, onSuccess)
                     }) { Text("Zapisz") }
                 }
             }
@@ -2009,6 +2020,8 @@ fun DialogEdycjiPrzepisu(
 }
 
 fun aktualizujPrzepis(
+    scope: kotlinx.coroutines.CoroutineScope,
+    repository: CalorieRepository,
     context: android.content.Context,
     przepisId: Int,
     nazwa: String,
@@ -2016,42 +2029,68 @@ fun aktualizujPrzepis(
     skladniki: List<SkladnikWPrzepisieRequest>,
     onSuccess: () -> Unit
 ) {
-    RetrofitClient.instance.aktualizujPrzepis(przepisId, NowyPrzepisZSkladnikamiRequest(nazwa, opis, skladniki)).enqueue(object : Callback<BackendIdResponse> {
-        override fun onResponse(c: Call<BackendIdResponse>, r: Response<BackendIdResponse>) {
-            if (r.isSuccessful) {
-                Toast.makeText(context, "✅ Zaktualizowano!", Toast.LENGTH_SHORT).show()
-                onSuccess()
-            }
-        }
-        override fun onFailure(c: Call<BackendIdResponse>, t: Throwable) {
+    scope.launch {
+        try {
+            repository.aktualizujPrzepis(przepisId, nazwa, opis, skladniki)
+            Toast.makeText(context, "✅ Zaktualizowano!", Toast.LENGTH_SHORT).show()
+            onSuccess()
+        } catch (e: Exception) {
             Toast.makeText(context, "Błąd", Toast.LENGTH_SHORT).show()
         }
-    })
+    }
 }
 
-fun usunPrzepis(context: android.content.Context, przepisId: Int, onSuccess: () -> Unit) {
-    RetrofitClient.instance.usunPrzepis(przepisId).enqueue(object : Callback<BackendIdResponse> {
-        override fun onResponse(c: Call<BackendIdResponse>, r: Response<BackendIdResponse>) {
-            if (r.isSuccessful) {
-                onSuccess()
-            }
-        }
-        override fun onFailure(c: Call<BackendIdResponse>, t: Throwable) {
+fun usunPrzepis(
+    scope: kotlinx.coroutines.CoroutineScope,
+    repository: CalorieRepository,
+    context: android.content.Context,
+    przepisId: Int,
+    onSuccess: () -> Unit
+) {
+    scope.launch {
+        try {
+            repository.usunPrzepis(przepisId)
+            onSuccess()
+        } catch (e: Exception) {
             Toast.makeText(context, "Błąd", Toast.LENGTH_SHORT).show()
         }
-    })
+    }
 }
 
-fun dodajSkladnik(context: android.content.Context, skladnik: Skladnik, onSuccess: () -> Unit) {
-    RetrofitClient.instance.dodajSkladnik(skladnik).enqueue(object : Callback<BackendIdResponse> {
-        override fun onResponse(call: Call<BackendIdResponse>, response: Response<BackendIdResponse>) {
-            if (response.isSuccessful) {
-                Toast.makeText(context, "✅ Dodano składnik!", Toast.LENGTH_SHORT).show()
-                onSuccess()
-            }
+// --- Repozytorium: składniki ---
+
+fun dodajSkladnik(
+    scope: kotlinx.coroutines.CoroutineScope,
+    repository: CalorieRepository,
+    context: android.content.Context,
+    skladnik: Skladnik,
+    onSuccess: () -> Unit
+) {
+    scope.launch {
+        try {
+            repository.dodajSkladnik(skladnik)
+            Toast.makeText(context, "✅ Dodano składnik!", Toast.LENGTH_SHORT).show()
+            onSuccess()
+        } catch (e: Exception) {
+            Toast.makeText(context, "Błąd: ${e.message}", Toast.LENGTH_SHORT).show()
         }
-        override fun onFailure(call: Call<BackendIdResponse>, t: Throwable) {
-            Toast.makeText(context, "Błąd: ${t.message}", Toast.LENGTH_SHORT).show()
+    }
+}
+
+fun aktualizujSkladnik(
+    scope: kotlinx.coroutines.CoroutineScope,
+    repository: CalorieRepository,
+    context: android.content.Context,
+    skladnik: Skladnik,
+    onSuccess: () -> Unit
+) {
+    scope.launch {
+        try {
+            repository.aktualizujSkladnik(skladnik)
+            Toast.makeText(context, "✅ Zaktualizowano składnik!", Toast.LENGTH_SHORT).show()
+            onSuccess()
+        } catch (e: Exception) {
+            Toast.makeText(context, "Błąd: ${e.message}", Toast.LENGTH_SHORT).show()
         }
-    })
+    }
 }
